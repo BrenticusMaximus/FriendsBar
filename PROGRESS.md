@@ -3,7 +3,7 @@
 ## Current snapshot
 
 - Last updated: **2026-12-31**.
-- Current release: **v1.0.5**, tag/release `v1.0.5` on `origin/main` at `https://github.com/BrenticusMaximus/FriendsBar/releases/tag/v1.0.5`.
+- Current release: **v1.0.5**, tag/release `v1.0.5` at commit `bf1d03078c3fbd99720d5c53265ef8339f1d92d0` on `origin/main`, at `https://github.com/BrenticusMaximus/FriendsBar/releases/tag/v1.0.5`.
 - Release asset: `FriendsBar-build-2026-12-31-141919-EST.zip` (512 KiB), SHA-256 `26ecfe67394bc5f082c3ad3399a12688ec3ef8e7519f9b8464875bcadc1b6f65`.
 - GitHub `main` had one newer user-authored README change (Discord support link); it was preserved during integration.
 - This session includes the layout fix, regression tests, Deck verification, documentation, version metadata, release package, and publication. No known release blockers.
