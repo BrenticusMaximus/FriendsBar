@@ -2,15 +2,19 @@ FriendsBar
 
 <a href='https://ko-fi.com/U6U516PSAI' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi5.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-Shows your online Steam friends in the Steam Deck top bar, to the left of the search icon.
+Shows your online Steam friends alongside the search area and native Steam Deck top-bar controls.
 
-![FriendsBar screenshot](https://images.steamusercontent.com/ugc/10384956069292451659/921BA2D8E43BC6873932148728E338DA0FAC5EDA/?imw=5000&imh=5000&ima=fit&impolicy=Letterbox&imcolor=%23000000&letterbox=false)
+<a href="https://discord.gg/Smh4K5Ad">For support, suggestions, etc. please visit my Discord</a>.
 
-## v1.0.4 Update
+![FriendsBar screenshot](https://raw.githubusercontent.com/BrenticusMaximus/FriendsBar/main/assets/friendsbar-1.0.5.png)
 
-- Fix: FriendsBar now stays hidden whenever a game session is active, including during Steam toast notifications.
-- Shows up to 10 friend icons before `+N` overflow.
-- Added `Force update now`, `Reset X offset`, and `Reset Y offset` controls in plugin settings.
+## v1.0.5 Update
+
+- Fix: Friend avatars now occupy space in the native top-bar row instead of floating over the search bar or settings and notification icons.
+- Adapts to available width: up to 10 avatars, then overflow, count-only, or hidden when there is no room.
+- Manual X/Y offset controls have been removed because placement is automatic. Previously saved offsets are ignored.
+- Improves handling of Steam windows and prevents repeated top-bar remounting.
+- Stays hidden while a game session is active, including during Steam toast notifications.
 
 ## Installation
 

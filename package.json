@@ -1,9 +1,11 @@
 {
   "name": "friendsbar",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Show online Steam friends in the Steam Deck top bar.",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:deck": "node scripts/verify-deck-layout.mjs",
     "build": "shx rm -rf dist && rollup -c",
     "watch": "rollup -c -w"
   },

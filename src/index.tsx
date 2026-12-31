@@ -13,7 +13,6 @@ import {
   PanelSectionRow,
   Router,
   ModalRoot,
-  SliderField,
   TextField,
   ToggleField,
   showModal,
@@ -21,6 +20,12 @@ import {
   staticClasses,
 } from "@decky/ui";
 import { FaUserFriends } from "react-icons/fa";
+import {
+  availableFriendsWidth,
+  findTopBarSlot,
+  isHTMLElement,
+  visibleFriendLimit,
+} from "./topBarLayout";
 
 const ROOT_ID = "friendsbar-root";
 const STYLE_ID = "friendsbar-style";
@@ -44,17 +49,11 @@ const SP_TAB_TIMEOUT_MS = 7_000;
 const WEBPACK_SCAN_CACHE_MS = 5 * 60_000;
 const DOM_CACHE_MS = 120_000;
 const STEAM_WEB_API_KEY_STORAGE = "friendsbar-steam-web-api-key";
-const X_OFFSET_STORAGE = "friendsbar-x-offset";
-const Y_OFFSET_STORAGE = "friendsbar-y-offset";
 const ENABLED_STORAGE = "friendsbar-enabled";
 const HIDE_IN_STORE_STORAGE = "friendsbar-hide-in-store";
 const HIDE_ON_GAME_PAGE_STORAGE = "friendsbar-hide-on-game-page";
 const TAP_ACTION_STORAGE = "friendsbar-tap-action";
 const COUNT_ONLY_MODE_STORAGE = "friendsbar-count-only-mode";
-const X_OFFSET_MIN_PX = -350;
-const X_OFFSET_MAX_PX = 350;
-const Y_OFFSET_MIN_PX = -25;
-const Y_OFFSET_MAX_PX = 500;
 const SP_TAB_CANDIDATES = [
   "SP",
   "sp",
@@ -71,7 +70,7 @@ type RuntimeState = {
   onlineCount: number;
   lastUpdated: string | null;
   mounted: boolean;
-  mountMode: "none" | "anchored" | "fallback";
+  mountMode: "none" | "anchored";
   source: string;
   steamId: string | null;
   hasOAuthToken: boolean;
@@ -143,6 +142,13 @@ class FriendsBarRuntime {
   private refreshTimer: number | null = null;
   private observer: MutationObserver | null = null;
   private root: HTMLDivElement | null = null;
+  private lastFriends: FriendPresence[] = [];
+  private visibleLimit = MAX_VISIBLE_FRIENDS;
+  private hasLayoutSpace = false;
+  private mountRequest: number | null = null;
+  private observedDocument: Document | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeTargets = new Set<Element>();
   private targetDocument: Document | null = null;
   private preferredDocument: Document | null = null;
   private listeners = new Set<(state: RuntimeState) => void>();
@@ -210,6 +216,16 @@ class FriendsBarRuntime {
       this.observer.disconnect();
       this.observer = null;
     }
+    if (this.mountRequest !== null) {
+      window.clearTimeout(this.mountRequest);
+      this.mountRequest = null;
+    }
+    this.observedDocument = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.resizeTargets.clear();
+    this.lastFriends = [];
+    this.hasLayoutSpace = false;
     this.root?.remove();
     this.root = null;
     document.getElementById(STYLE_ID)?.remove();
@@ -340,46 +356,6 @@ class FriendsBarRuntime {
     this.writeStoredBoolean(COUNT_ONLY_MODE_STORAGE, value, false);
   }
 
-  public getXOffset(): number {
-    return this.readStoredOffset(
-      X_OFFSET_STORAGE,
-      X_OFFSET_MIN_PX,
-      X_OFFSET_MAX_PX,
-      0
-    );
-  }
-
-  public getYOffset(): number {
-    return this.readStoredOffset(
-      Y_OFFSET_STORAGE,
-      Y_OFFSET_MIN_PX,
-      Y_OFFSET_MAX_PX,
-      0
-    );
-  }
-
-  public setXOffset(value: number) {
-    this.writeStoredOffset(
-      X_OFFSET_STORAGE,
-      value,
-      X_OFFSET_MIN_PX,
-      X_OFFSET_MAX_PX,
-      0
-    );
-    this.applyPositionOffsets();
-  }
-
-  public setYOffset(value: number) {
-    this.writeStoredOffset(
-      Y_OFFSET_STORAGE,
-      value,
-      Y_OFFSET_MIN_PX,
-      Y_OFFSET_MAX_PX,
-      0
-    );
-    this.applyPositionOffsets();
-  }
-
   public setPreferredDocument(doc: Document | null) {
     this.preferredDocument = doc;
     if (doc) {
@@ -430,51 +406,6 @@ class FriendsBarRuntime {
       // ignore storage access failures
     }
     return null;
-  }
-
-  private clampOffset(value: number, min: number, max: number): number {
-    if (!Number.isFinite(value)) {
-      return min;
-    }
-    return Math.max(min, Math.min(max, Math.round(value)));
-  }
-
-  private readStoredOffset(
-    storageKey: string,
-    min: number,
-    max: number,
-    defaultValue: number
-  ): number {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw === null) {
-        return this.clampOffset(defaultValue, min, max);
-      }
-      const parsed = Number(raw);
-      return this.clampOffset(parsed, min, max);
-    } catch {
-      return this.clampOffset(defaultValue, min, max);
-    }
-  }
-
-  private writeStoredOffset(
-    storageKey: string,
-    value: number,
-    min: number,
-    max: number,
-    defaultValue: number
-  ) {
-    const clamped = this.clampOffset(value, min, max);
-    const normalizedDefault = this.clampOffset(defaultValue, min, max);
-    try {
-      if (clamped === normalizedDefault) {
-        window.localStorage.removeItem(storageKey);
-      } else {
-        window.localStorage.setItem(storageKey, `${clamped}`);
-      }
-    } catch {
-      // ignore storage failures
-    }
   }
 
   private readStoredBoolean(storageKey: string, defaultValue: boolean): boolean {
@@ -636,43 +567,27 @@ class FriendsBarRuntime {
         --friendsbar-icon-size: 32px;
         --friendsbar-overflow-size: 30px;
         --friendsbar-activity-width: 3px;
-        --friendsbar-left-nudge: 28px;
-        --friendsbar-offset-x: 0px;
-        --friendsbar-offset-y: 0px;
         display: none;
         align-items: center;
         gap: 6px;
-        margin-right: 8px;
-        z-index: 25;
+        flex: 0 0 auto;
+        min-width: 0;
+        margin: 0 8px;
+        isolation: isolate;
+        overflow: hidden;
         pointer-events: auto;
       }
 
       #${ROOT_ID}.friendsbar-anchored {
         position: relative;
-        margin-right: 0;
-        transform: translate(var(--friendsbar-offset-x), var(--friendsbar-offset-y));
-      }
-
-      #${ROOT_ID}.friendsbar-fallback {
-        position: fixed;
-        top: calc(env(safe-area-inset-top, 0px) + 6px);
-        right: clamp(320px, 24vw, 560px);
-        margin-right: 0;
-        transform: translate(
-          calc((-1 * var(--friendsbar-left-nudge)) + var(--friendsbar-offset-x)),
-          var(--friendsbar-offset-y)
-        );
-        background: transparent;
-        border: 0;
-        border-radius: 0;
-        padding: 0;
-        box-shadow: none;
-        backdrop-filter: none;
+        align-self: center;
+        transform: none;
       }
 
       #${ROOT_ID} .friendsbar-friend {
         position: relative;
         display: inline-flex;
+        flex: 0 0 auto;
         align-items: center;
         justify-content: center;
         width: var(--friendsbar-icon-size);
@@ -732,6 +647,8 @@ class FriendsBarRuntime {
       }
 
       #${ROOT_ID} .friendsbar-overflow {
+        flex: 0 0 auto;
+        box-sizing: border-box;
         width: var(--friendsbar-overflow-size);
         height: var(--friendsbar-overflow-size);
         border-radius: 0;
@@ -772,16 +689,18 @@ class FriendsBarRuntime {
     const doc = this.getTargetDocument();
     this.root = doc.createElement("div");
     this.root.id = ROOT_ID;
-    this.applyPositionOffsets();
   }
 
   private startObservers() {
     const doc = this.getTargetDocument();
-    if (!doc.body) {
+    if (!doc.body || this.observedDocument === doc) {
       return;
     }
-    this.observer = new MutationObserver(() => {
-      this.ensureMounted();
+    this.observer?.disconnect();
+    this.observedDocument = doc;
+    const Observer = doc.defaultView?.MutationObserver ?? MutationObserver;
+    this.observer = new Observer(() => {
+      this.scheduleMount();
     });
     this.observer.observe(doc.body, {
       childList: true,
@@ -789,112 +708,82 @@ class FriendsBarRuntime {
     });
   }
 
+  private scheduleMount() {
+    if (this.mountRequest === null && this.running) {
+      // Decky's SharedJSContext is not a visible window: its animation frames
+      // may never fire. A coalesced timer also works when the header is hidden.
+      this.mountRequest = window.setTimeout(() => {
+        this.mountRequest = null;
+        this.ensureMounted();
+      }, 16);
+    }
+  }
+
+  private observeLayout(row: HTMLElement) {
+    if (!this.resizeObserver) {
+      const Observer = row.ownerDocument.defaultView?.ResizeObserver ?? ResizeObserver;
+      this.resizeObserver = new Observer(() => this.scheduleMount());
+    }
+    const targets = new Set<Element>([row, ...Array.from(row.children).filter(
+      (child) => child !== this.root
+    )]);
+    for (const old of this.resizeTargets) {
+      if (!targets.has(old)) {
+        this.resizeObserver.unobserve(old);
+      }
+    }
+    for (const target of targets) {
+      if (!this.resizeTargets.has(target)) {
+        this.resizeObserver.observe(target);
+      }
+    }
+    this.resizeTargets = targets;
+  }
+
   private ensureMounted() {
-    if (!this.root) {
+    if (!this.root || !this.running) {
       return;
     }
-
-    const topBarRow = this.findTopBarIconRow();
-    if (topBarRow) {
-      const rowButtons = this.collectTopRightIconButtons(topBarRow);
-      const searchAnchor = this.findSearchAnchorInRow(topBarRow);
-      const firstIcon =
-        searchAnchor ?? rowButtons[0] ?? (topBarRow.firstElementChild as HTMLElement | null);
-      if (this.root.parentElement !== topBarRow) {
-        topBarRow.insertBefore(this.root, firstIcon);
-      } else if (this.root !== firstIcon) {
-        topBarRow.insertBefore(this.root, firstIcon);
-      }
-      this.root.classList.add("friendsbar-anchored");
-      this.root.classList.remove("friendsbar-fallback");
-      this.syncIconSizeToTopBar();
-      this.applyPositionOffsets();
-      this.applyVisibilityForCurrentContext();
-      this.setState({ mounted: true, mountMode: "anchored" });
-      return;
-    }
-
-    const anchor = this.findSearchAnchor() ?? this.collectTopRightIconButtons()[0];
-    if (anchor && anchor.parentElement) {
-      if (this.root.parentElement !== anchor.parentElement) {
-        anchor.parentElement.insertBefore(this.root, anchor);
-      } else if (this.root.nextElementSibling !== anchor) {
-        anchor.parentElement.insertBefore(this.root, anchor);
-      }
-      this.root.classList.add("friendsbar-anchored");
-      this.root.classList.remove("friendsbar-fallback");
-      this.syncIconSizeToTopBar();
-      this.applyPositionOffsets();
-      this.applyVisibilityForCurrentContext();
-      this.setState({ mounted: true, mountMode: "anchored" });
-      return;
-    }
-
     const doc = this.getTargetDocument();
-    if (!doc.body) {
-      this.setState({ mounted: false, mountMode: "none" });
+    this.ensureStyle();
+    this.startObservers();
+    const slot = findTopBarSlot(
+      doc, this.root, splitClassMap(searchBarClasses.SearchAndTitleContainer)
+    );
+    if (!slot) {
+      this.hasLayoutSpace = false;
+      this.root.style.display = "none";
+      if (this.state.mounted) {
+        this.setState({ mounted: false, mountMode: "none", displayedCount: 0 });
+      }
       return;
     }
-
-    if (this.root.parentElement !== doc.body) {
-      doc.body.appendChild(this.root);
+    const moved = this.root.parentElement !== slot.row ||
+      this.root.nextElementSibling !== slot.before;
+    if (moved) {
+      slot.row.insertBefore(this.root, slot.before);
     }
-    this.root.classList.add("friendsbar-fallback");
-    this.root.classList.remove("friendsbar-anchored");
+    this.observeLayout(slot.row);
+    this.root.classList.add("friendsbar-anchored");
     this.syncIconSizeToTopBar();
-    this.applyPositionOffsets();
+    const available = availableFriendsWidth(slot, this.root);
+    const iconSize = Number.parseFloat(this.root.style.getPropertyValue("--friendsbar-icon-size")) || 32;
+    const overflowSize = Number.parseFloat(this.root.style.getPropertyValue("--friendsbar-overflow-size")) || 30;
+    const limit = visibleFriendLimit(
+      this.lastFriends.length, available, iconSize, overflowSize, MAX_VISIBLE_FRIENDS
+    );
+    const hasSpace = available >= overflowSize;
+    const layoutChanged = moved || limit !== this.visibleLimit || hasSpace !== this.hasLayoutSpace;
+    this.visibleLimit = limit;
+    this.hasLayoutSpace = hasSpace;
+    if (layoutChanged) {
+      this.renderFriends(this.lastFriends);
+    }
     this.applyVisibilityForCurrentContext();
-    this.setState({ mounted: true, mountMode: "fallback" });
-  }
-
-  private findSearchAnchorInRow(row: HTMLElement): HTMLElement | null {
-    const selectors: string[] = [];
-    const pushMappedSelector = (mapped?: string) => {
-      const selector = splitClassMap(mapped);
-      if (selector) {
-        selectors.push(selector);
-      }
-    };
-    pushMappedSelector(searchBarClasses.SearchIconRight);
-    pushMappedSelector(searchBarClasses.SearchIconLeft);
-    pushMappedSelector(searchBarClasses.SearchBox);
-    selectors.push(
-      "[aria-label*='search' i]",
-      "[title*='search' i]",
-      "[class*='search']",
-      "[class*='Search']"
-    );
-
-    const candidates: HTMLElement[] = [];
-    for (const selector of selectors) {
-      const nodes = Array.from(row.querySelectorAll(selector));
-      for (const node of nodes) {
-        if (!(node instanceof HTMLElement)) {
-          continue;
-        }
-        const clickable = node.closest(
-          "button,[role='button'],div[role='button'],a"
-        );
-        const candidate =
-          clickable instanceof HTMLElement && row.contains(clickable)
-            ? clickable
-            : node;
-        if (!candidates.includes(candidate)) {
-          candidates.push(candidate);
-        }
-      }
+    if (!this.state.mounted || this.state.mountMode !== "anchored") {
+      this.setState({ mounted: true, mountMode: "anchored" });
     }
-
-    if (!candidates.length) {
-      return null;
-    }
-    candidates.sort(
-      (left, right) =>
-        left.getBoundingClientRect().left - right.getBoundingClientRect().left
-    );
-    return candidates[0] ?? null;
   }
-
 
   private syncIconSizeToTopBar() {
     if (!this.root) {
@@ -903,7 +792,7 @@ class FriendsBarRuntime {
     const viewportWidth = this.getViewportWidth();
     const doc = this.getTargetDocument();
     const avatarCandidates = Array.from(doc.querySelectorAll("img"))
-      .filter((img): img is HTMLImageElement => img instanceof HTMLImageElement)
+      .filter((img): img is HTMLImageElement => isHTMLElement(img))
       .filter((img) => !this.root?.contains(img))
       .filter((img) => {
         const rect = img.getBoundingClientRect();
@@ -946,160 +835,13 @@ class FriendsBarRuntime {
     this.root.style.setProperty("--friendsbar-activity-width", `${activityWidth}px`);
   }
 
-  private applyPositionOffsets() {
-    if (!this.root) {
-      return;
-    }
-    const requestedX = this.getXOffset();
-    const requestedY = this.getYOffset();
-
-    // When anchored in the top bar, use configured offsets directly.
-    // In fallback mode, additionally clamp to viewport bounds.
-    if (this.root.classList.contains("friendsbar-anchored")) {
-      this.root.style.setProperty("--friendsbar-offset-x", `${requestedX}px`);
-      this.root.style.setProperty("--friendsbar-offset-y", `${requestedY}px`);
-      return;
-    }
-
-    // Measure a baseline rect with neutral offsets, then clamp so the final position
-    // remains in-bounds for the current viewport.
-    this.root.style.setProperty("--friendsbar-offset-x", "0px");
-    this.root.style.setProperty("--friendsbar-offset-y", "0px");
-
-    const rect = this.root.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) {
-      this.root.style.setProperty("--friendsbar-offset-x", `${requestedX}px`);
-      this.root.style.setProperty("--friendsbar-offset-y", `${requestedY}px`);
-      return;
-    }
-
-    const doc = this.getTargetDocument();
-    const viewportWidth = doc.defaultView?.innerWidth ?? window.innerWidth;
-    const viewportHeight = doc.defaultView?.innerHeight ?? window.innerHeight;
-    const edgePadding = 2;
-
-    const minX = edgePadding - rect.left;
-    const maxX = viewportWidth - edgePadding - rect.right;
-    const minY = edgePadding - rect.top;
-    const maxY = viewportHeight - edgePadding - rect.bottom;
-
-    const clampedX = Math.max(minX, Math.min(maxX, requestedX));
-    const clampedY = Math.max(minY, Math.min(maxY, requestedY));
-
-    this.root.style.setProperty("--friendsbar-offset-x", `${Math.round(clampedX)}px`);
-    this.root.style.setProperty("--friendsbar-offset-y", `${Math.round(clampedY)}px`);
-  }
-
-  private findSearchAnchor(): HTMLElement | null {
-    const mappedSearchIcon =
-      this.findByMappedClass(searchBarClasses.SearchIconRight) ??
-      this.findByMappedClass(searchBarClasses.SearchIconLeft);
-    if (mappedSearchIcon) {
-      const clickable = mappedSearchIcon.closest(
-        "button,[role='button'],div[role='button']"
-      );
-      if (clickable instanceof HTMLElement) {
-        return clickable;
-      }
-    }
-
-    const mappedSearchBox = this.findByMappedClass(searchBarClasses.SearchBox);
-    if (mappedSearchBox) {
-      const clickable = mappedSearchBox.closest(
-        "button,[role='button'],div[role='button']"
-      );
-      if (clickable instanceof HTMLElement) {
-        return clickable;
-      }
-    }
-
-    const topRightButtons = this.collectTopRightIconButtons();
-    const explicitSearch = topRightButtons.find((button) =>
-      this.looksLikeSearchButton(button)
-    );
-    if (explicitSearch) {
-      return explicitSearch;
-    }
-
-    // In Steam's top-right strip, the magnifier is typically the left-most icon.
-    if (topRightButtons.length >= 4) {
-      return topRightButtons[0];
-    }
-
-    return null;
-  }
-
-  private findByMappedClass(classMap?: string): HTMLElement | null {
-    const doc = this.getTargetDocument();
-    const selector = splitClassMap(classMap);
-    if (!selector) {
-      return null;
-    }
-    return doc.querySelector(selector) as HTMLElement | null;
-  }
-
-  private findTopBarIconRow(): HTMLElement | null {
-    const buttons = this.collectTopRightIconButtons();
-    if (buttons.length < 3) {
-      return null;
-    }
-
-    const viewportWidth = this.getViewportWidth();
-    const scored = new Map<HTMLElement, number>();
-
-    for (const button of buttons) {
-      let node: HTMLElement | null = button.parentElement;
-      let depth = 0;
-      while (node && depth < 5) {
-        const rect = node.getBoundingClientRect();
-        const validGeometry =
-          rect.top > -8 &&
-          rect.top < 160 &&
-          rect.height >= 24 &&
-          rect.height <= 120 &&
-          rect.width >= 120 &&
-          rect.right > viewportWidth * 0.5;
-        if (validGeometry) {
-          const current = scored.get(node) ?? 0;
-          // Favor containers higher in the chain but still near buttons.
-          scored.set(node, current + (6 - depth));
-        }
-        node = node.parentElement;
-        depth += 1;
-      }
-    }
-
-    let best: HTMLElement | null = null;
-    let bestScore = -Infinity;
-    for (const [candidate, baseScore] of scored) {
-      const rowButtons = this.collectTopRightIconButtons(candidate);
-      if (rowButtons.length < 3) {
-        continue;
-      }
-      const rect = candidate.getBoundingClientRect();
-      const compactness = Math.max(0, 180 - rect.height);
-      const rightAffinityPenalty = Math.max(0, viewportWidth - rect.right);
-      const score =
-        baseScore * 10 +
-        rowButtons.length * 8 +
-        compactness -
-        rightAffinityPenalty;
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
-
-    return best;
-  }
-
   private collectTopRightIconButtons(scope?: ParentNode): HTMLElement[] {
     const doc = this.getTargetDocument();
     const root = scope ?? doc;
     const viewportWidth = this.getViewportWidth();
     const buttons = Array.from(
-      root.querySelectorAll("button,[role='button'],div[role='button']")
-    ).filter((node): node is HTMLElement => node instanceof HTMLElement);
+      root.querySelectorAll("button,[role='button'],[role='link']")
+    ).filter((node): node is HTMLElement => isHTMLElement(node));
 
     return buttons
       .filter((button) => !this.root?.contains(button))
@@ -1126,29 +868,6 @@ class FriendsBarRuntime {
       .sort((left, right) => left.getBoundingClientRect().left - right.getBoundingClientRect().left);
   }
 
-  private looksLikeSearchButton(element: HTMLElement): boolean {
-    const textFingerprint = [
-      element.getAttribute("aria-label"),
-      element.getAttribute("title"),
-      element.getAttribute("aria-description"),
-      element.className,
-      element.innerHTML.slice(0, 280),
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-
-    if (!textFingerprint) {
-      return false;
-    }
-
-    return (
-      textFingerprint.includes("search") ||
-      textFingerprint.includes("magnify") ||
-      textFingerprint.includes("find")
-    );
-  }
-
   private async refresh() {
     if (!this.running || this.refreshing) {
       return;
@@ -1158,9 +877,14 @@ class FriendsBarRuntime {
       await this.refreshRouteVisibility();
       this.ensureMounted();
       const { friends, source, debug } = await this.loadOnlineFriends();
+      if (!this.running) {
+        return;
+      }
+      this.lastFriends = friends;
+      this.ensureMounted();
       this.renderFriends(friends);
       this.setState({
-        displayedCount: Math.min(friends.length, MAX_VISIBLE_FRIENDS),
+        displayedCount: this.renderedFriendCount(),
         onlineCount: friends.length,
         lastUpdated: new Date().toISOString(),
         source,
@@ -1832,17 +1556,19 @@ class FriendsBarRuntime {
     if (!this.root) {
       return;
     }
-    if (!this.root.childElementCount) {
+    if (!this.root.childElementCount || !this.hasLayoutSpace) {
       this.root.style.display = "none";
+      this.updateDisplayedCount();
       return;
     }
     this.root.style.display = this.shouldHideBySettings() ? "none" : "inline-flex";
+    this.updateDisplayedCount();
   }
 
   private handleFriendTap(steamId: string) {
     if (this.getTapAction() === "toggle-count") {
       this.setCountOnlyMode(!this.getCountOnlyMode());
-      void this.refresh();
+      this.renderFriends(this.lastFriends);
       return;
     }
     this.openFriendChat(steamId);
@@ -1853,48 +1579,51 @@ class FriendsBarRuntime {
       return;
     }
 
-    if (this.shouldHideBySettings()) {
-      this.root.style.display = "none";
-      return;
-    }
-
     if (!friends.length) {
       this.root.replaceChildren();
       this.root.style.display = "none";
       return;
     }
 
-    if (this.getCountOnlyMode()) {
+    if (this.getCountOnlyMode() || this.visibleLimit === 0) {
       const existing = this.collectRenderableChildrenByKey();
       const countKey = "count-toggle";
       const countNode =
         (existing.get(countKey) as HTMLButtonElement | undefined) ??
         this.createCountToggle(friends.length);
       countNode.textContent = `${friends.length}`;
-      countNode.title = `${friends.length} online friends (tap to toggle icon/count view)`;
+      const compact = this.visibleLimit === 0;
+      countNode.title = compact
+        ? `${friends.length} online friends (open chat; limited top-bar space)`
+        : `${friends.length} online friends (tap to toggle icon/count view)`;
+      countNode.onclick = compact ? () => Navigation.NavigateToChat() : () => {
+        this.setCountOnlyMode(false);
+        this.renderFriends(this.lastFriends);
+      };
       this.renderWithAnimation([countNode]);
-      this.root.style.display = "inline-flex";
+      this.applyVisibilityForCurrentContext();
+      this.updateDisplayedCount();
       return;
     }
 
-    const visible = friends.slice(0, MAX_VISIBLE_FRIENDS);
+    const visible = friends.slice(0, this.visibleLimit);
     const existing = this.collectRenderableChildrenByKey();
     const nodes: HTMLElement[] = visible.map((friend) => {
       const key = `friend:${friend.steamId}`;
       const current = existing.get(key);
-      if (current instanceof HTMLButtonElement) {
-        this.updateFriendButton(current, friend);
+      if (current?.tagName === "BUTTON") {
+        this.updateFriendButton(current as HTMLButtonElement, friend);
         return current;
       }
       return this.createFriendButton(friend);
     });
 
-    if (friends.length > MAX_VISIBLE_FRIENDS) {
+    if (friends.length > this.visibleLimit) {
       const overflowKey = "overflow";
-      const overflowText = `+${friends.length - MAX_VISIBLE_FRIENDS}`;
-      const overflowTitle = `${friends.length - MAX_VISIBLE_FRIENDS} more online`;
+      const overflowText = `+${friends.length - this.visibleLimit}`;
+      const overflowTitle = `${friends.length - this.visibleLimit} more online`;
       const current = existing.get(overflowKey);
-      if (current instanceof HTMLDivElement) {
+      if (current?.tagName === "DIV") {
         current.textContent = overflowText;
         current.title = overflowTitle;
         nodes.push(current);
@@ -1910,8 +1639,20 @@ class FriendsBarRuntime {
     }
 
     this.renderWithAnimation(nodes);
-    this.applyPositionOffsets();
     this.applyVisibilityForCurrentContext();
+    this.updateDisplayedCount();
+  }
+
+  private renderedFriendCount(): number {
+    return this.hasLayoutSpace && !this.shouldHideBySettings() && !this.getCountOnlyMode()
+      ? Math.min(this.lastFriends.length, this.visibleLimit) : 0;
+  }
+
+  private updateDisplayedCount() {
+    const displayedCount = this.renderedFriendCount();
+    if (this.state.displayedCount !== displayedCount) {
+      this.setState({ displayedCount });
+    }
   }
 
   private createFriendButton(friend: FriendPresence): HTMLButtonElement {
@@ -1983,7 +1724,7 @@ class FriendsBarRuntime {
       return out;
     }
     const children = Array.from(this.root.children).filter(
-      (node): node is HTMLElement => node instanceof HTMLElement
+      (node): node is HTMLElement => isHTMLElement(node)
     );
     for (const child of children) {
       if (child.classList.contains("friendsbar-leave-ghost")) {
@@ -2004,7 +1745,7 @@ class FriendsBarRuntime {
 
     const currentNodes = Array.from(this.root.children).filter(
       (node): node is HTMLElement =>
-        node instanceof HTMLElement && !node.classList.contains("friendsbar-leave-ghost")
+        isHTMLElement(node) && !node.classList.contains("friendsbar-leave-ghost")
     );
     const currentByKey = new Map<string, HTMLElement>();
     const oldRects = new Map<string, DOMRect>();
@@ -5263,8 +5004,6 @@ const summarizeApiKey = (key: string): string => {
 const FriendsBarPanel = () => {
   const state = useFriendsBarState();
   const [savedApiKey, setSavedApiKey] = useState(runtime.getConfiguredWebApiKey());
-  const [xOffset, setXOffset] = useState(runtime.getXOffset());
-  const [yOffset, setYOffset] = useState(runtime.getYOffset());
   const [enabled, setEnabled] = useState(runtime.getEnabled());
   const [hideInStore, setHideInStore] = useState(runtime.getHideInStore());
   const [hideOnGamePage, setHideOnGamePage] = useState(runtime.getHideOnGamePage());
@@ -5278,8 +5017,6 @@ const FriendsBarPanel = () => {
   }, [state.hasWebApiKey]);
 
   useEffect(() => {
-    setXOffset(runtime.getXOffset());
-    setYOffset(runtime.getYOffset());
     setEnabled(runtime.getEnabled());
     setHideInStore(runtime.getHideInStore());
     setHideOnGamePage(runtime.getHideOnGamePage());
@@ -5432,61 +5169,9 @@ const FriendsBarPanel = () => {
         />
       </PanelSectionRow>
       <PanelSectionRow>
-        <SliderField
-          label="X offset"
-          min={X_OFFSET_MIN_PX}
-          max={X_OFFSET_MAX_PX}
-          step={1}
-          value={xOffset}
-          valueSuffix="px"
-          showValue
-          onChange={(value) => {
-            setXOffset(value);
-            runtime.setXOffset(value);
-          }}
-        />
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <div style={{ display: "flex", gap: "8px", width: "100%" }}>
-          <button
-            type="button"
-            onClick={() => {
-              const reset = 0;
-              setXOffset(reset);
-              runtime.setXOffset(reset);
-            }}
-          >
-            Reset X offset
-          </button>
-        </div>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <SliderField
-          label="Y offset"
-          min={Y_OFFSET_MIN_PX}
-          max={Y_OFFSET_MAX_PX}
-          step={1}
-          value={yOffset}
-          valueSuffix="px"
-          showValue
-          onChange={(value) => {
-            setYOffset(value);
-            runtime.setYOffset(value);
-          }}
-        />
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <div style={{ display: "flex", gap: "8px", width: "100%" }}>
-          <button
-            type="button"
-            onClick={() => {
-              const reset = 0;
-              setYOffset(reset);
-              runtime.setYOffset(reset);
-            }}
-          >
-            Reset Y offset
-          </button>
+        <div>
+          Icons share the native top bar. Up to 10 friends are shown when space
+          permits; remaining friends appear in the overflow count.
         </div>
       </PanelSectionRow>
       <PanelSectionRow>
